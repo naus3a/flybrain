@@ -350,17 +350,22 @@ func (b *Brain) command(line string) {
 	if len(f) < 2 {
 		return
 	}
-	ns, err := b.match(f[1])
+	// the regex is everything after the command; for stim a trailing number is the rate
+	args := f[1:]
+	hz := 150.0
+	if f[0] == "stim" && len(args) > 1 {
+		if v, err := strconv.ParseFloat(args[len(args)-1], 64); err == nil {
+			hz, args = v, args[:len(args)-1]
+		}
+	}
+	expr := strings.Join(args, " ")
+	ns, err := b.match(expr)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "#", err)
 		return
 	}
 	switch f[0] {
 	case "stim":
-		hz := 150.0
-		if len(f) > 2 {
-			hz, _ = strconv.ParseFloat(f[2], 64)
-		}
 		for _, i := range ns {
 			b.rate[i] = float32(hz)
 			b.wake(i)
@@ -378,7 +383,7 @@ func (b *Brain) command(line string) {
 		for _, i := range ns {
 			n += int(b.count[i])
 		}
-		fmt.Printf("# count %s %d\n", f[1], n)
+		fmt.Printf("# count %s %d\n", expr, n)
 		return
 	case "list":
 		for _, i := range ns {
