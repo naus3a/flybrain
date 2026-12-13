@@ -20,6 +20,7 @@ import (
 	"math/rand"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -393,13 +394,17 @@ func (b *Brain) command(line string) {
 	fmt.Fprintf(os.Stderr, "# %s -> %d neurons\n", f[0], len(ns))
 }
 
+const defaultConn = "connections_princeton.csv.gz"
+
+var defaultLabels = []string{"classification.csv.gz", "consolidated_cell_types.csv.gz", "names.csv.gz"}
+
 type multi []string
 
 func (m *multi) String() string     { return strings.Join(*m, ",") }
 func (m *multi) Set(s string) error { *m = append(*m, s); return nil }
 
 func main() {
-	conn := flag.String("conn", "connections.csv.gz", "Codex connections CSV (pre_root_id, post_root_id, syn_count, nt_type)")
+	conn := flag.String("conn", "", "Codex connections CSV (default: "+defaultConn+" next to the executable)")
 	var labels, stims, kills multi
 	flag.Var(&labels, "labels", "CSV with a root_id column; other columns become searchable labels (repeatable)")
 	flag.Var(&stims, "stim", "regex=hz, poisson-drive matching neurons (repeatable)")
@@ -421,6 +426,29 @@ func main() {
 	flag.Parse()
 
 	t0 := time.Now()
+	// defaults: the FlyWire Codex downloads, sitting next to the executable
+	if *conn == "" || len(labels) == 0 {
+		dir := "."
+		if exe, err := os.Executable(); err == nil {
+			if exe, err = filepath.EvalSymlinks(exe); err == nil {
+				dir = filepath.Dir(exe)
+			}
+		}
+		if *conn == "" {
+			*conn = filepath.Join(dir, defaultConn)
+		}
+		if len(labels) == 0 {
+			for _, f := range defaultLabels {
+				p := filepath.Join(dir, f)
+				if _, err := os.Stat(p); err != nil {
+					fmt.Fprintln(os.Stderr, "# skipping missing label file", p)
+					continue
+				}
+				labels = append(labels, p)
+			}
+		}
+	}
+
 	b, err := load(*conn, labels, *minSyn)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
