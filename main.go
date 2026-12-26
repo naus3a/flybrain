@@ -63,6 +63,8 @@ type Brain struct {
 	window    int32 // report watches every this many steps
 	onWindow  func()
 
+	matchCache map[string][]int32 // labels never change, so a selector's answer never does
+
 	isActive []bool
 	ring     [][]int32 // spikes in flight, indexed by step % len(ring)
 	step     int32
@@ -135,7 +137,7 @@ func readCSV(path string, fn func(col func(string) string) error) error {
 }
 
 func load(connPath string, labelPaths []string, minSyn, jobs int) (*Brain, error) {
-	b := &Brain{idx: map[int64]int32{}}
+	b := &Brain{idx: map[int64]int32{}, matchCache: map[string][]int32{}}
 	id := func(s string) int32 {
 		n, _ := strconv.ParseInt(s, 10, 64)
 		if i, ok := b.idx[n]; ok {
@@ -237,7 +239,21 @@ func load(connPath string, labelPaths []string, minSyn, jobs int) (*Brain, error
 }
 
 // match returns neurons whose root id or label matches re.
+// match is memoised: a world driving the senses re-sends the same few selectors
+// every tick, and scanning every label each time costs far more than stepping.
+// Callers must treat the result as read-only.
 func (b *Brain) match(expr string) ([]int32, error) {
+	if ns, ok := b.matchCache[expr]; ok {
+		return ns, nil
+	}
+	ns, err := b.matchUncached(expr)
+	if err == nil {
+		b.matchCache[expr] = ns
+	}
+	return ns, err
+}
+
+func (b *Brain) matchUncached(expr string) ([]int32, error) {
 	// "a&b" = must match regex a AND regex b (labels have side before type, so "DNa02&left")
 	var res []*regexp.Regexp
 	for _, part := range strings.Split(expr, "&") {

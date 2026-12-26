@@ -54,7 +54,7 @@ Leave them gzipped. On macOS use `gzcat` (not `zcat`) to peek inside.
 
 Expected:
 
-    # 138533 neurons, 3754052 edges, loaded in ~4s
+    # 138533 neurons, 3754052 edges, 8 threads, loaded in ~4s
     # learning: 5177 KC, 96 MBON, 313 DAN (263 mapped to compartments), 21275 plastic synapses
 
 Use `go build`, not `go run`: the program looks for the data next to the executable, and `go run` puts the executable in a temp folder.
@@ -85,9 +85,35 @@ Type commands while it runs. Ctrl-C quits (and saves memories if `-memory` is se
 
 ---
 
-## 4. Commands (the action verbs)
+## 4. Speed
 
-Every command except `wait`, `reset`, `mem`, `save`, `load`, `watch`, `unwatch` takes a **regex** that selects neurons (see section 5). Usable in live mode and in scripts.
+Only neurons that are currently doing something get computed, so a quiet brain runs far faster than real time and a brain under heavy sensory drive runs far slower. Expect roughly:
+
+| Situation | Rough speed |
+|---|---|
+| Nothing stimulated | thousands × real time |
+| One sensory class (e.g. sugar) | ~0.3 × real time |
+| Continuous input from a world or robot | 0.05 – 0.2 × real time |
+
+So a fly driven by live sensors thinks in slow motion. That is a property of the model, not a bug, and it matters only when something outside is waiting on it.
+
+`-j` splits the work across cores. Neurons are divided into contiguous ranges, one per worker, and each worker only writes to its own range: no locks, no races. Spikes are merged afterwards in index order, so dopamine and printed output stay deterministic regardless of `-j`. Measured 2.03× on 2 cores; expect 5–8× on a laptop, less on cores that are not all equal (an Apple M-series mixes performance and efficiency cores).
+
+Selector lookups are cached, so a world or robot re-sending the same `stim` selectors every tick costs nothing after the first time. Without that cache, scanning 138k labels per command dominated everything else — if you add a command path of your own, keep it out of the per-tick loop or let it go through `match`.
+
+If it is still too slow:
+
+- **Drive fewer neurons.** Sensory gain is the main cost: a world that stimulates 273 ocellar neurons at 120 Hz wakes far more of the brain than one that stimulates 20 at 60 Hz.
+- **`-min-syn 10`** roughly halves the edges, at some cost in fidelity.
+- **Let whatever is driving the brain move further per unit of brain time** instead of trying to make the brain faster.
+
+The Poisson draws differ between `-j` settings because each worker has its own random stream, so two runs at different `-j` are statistically equivalent, not identical.
+
+---
+
+## 5. Commands (the action verbs)
+
+Every command except `wait`, `reset`, `mem`, `save`, `load`, `watch`, `unwatch` takes a **regex** that selects neurons (see section 6). Usable in live mode and in scripts.
 
 | Command | What it does | Neuroscience meaning |
 |---|---|---|
@@ -110,7 +136,7 @@ Lines starting with `#` are ignored (comments in scripts).
 
 ---
 
-## 5. Labels: how to name neurons
+## 6. Labels: how to name neurons
 
 ### How labels are built
 
@@ -253,7 +279,7 @@ Names like `CB0248` are just catalogue numbers for neuron types without a fancy 
 
 ---
 
-## 6. Learning
+## 7. Learning
 
 Without `-learn` the wiring is frozen. With it, the mushroom body can form memories, using the rule biologists have found in real flies:
 
@@ -280,7 +306,7 @@ Typical protocol: probe a smell → pair it with `stim PPL1 50` → wait a few s
 
 ---
 
-## 7. Closing the loop: senses → movement → feedback
+## 8. Closing the loop: senses → movement → feedback
 
 The setup this is built for:
 
@@ -311,12 +337,12 @@ Groups are reported in the order they were added, so the last one marks the end 
 What to expect:
 
 - **Senses → movement is hard-wired** and works from the start. These are reflexes: looming → escape, motion → steering. That's the part to test first.
-- **Learning only happens in the mushroom body** (section 6). It changes how strongly a *context* (the Kenyon cell pattern) drives the MBONs, which then nudge behaviour. Most Kenyon cells encode smell; only a minority get visual input. So visual learning will be subtle, and smell (`stim ORN_DA1 100` and friends) is the cleaner learnable cue. Vision for steering, smell as the thing to learn about: that's how real fly experiments are designed too.
+- **Learning only happens in the mushroom body** (section 7). It changes how strongly a *context* (the Kenyon cell pattern) drives the MBONs, which then nudge behaviour. Most Kenyon cells encode smell; only a minority get visual input. So visual learning will be subtle, and smell (`stim ORN_DA1 100` and friends) is the cleaner learnable cue. Vision for steering, smell as the thing to learn about: that's how real fly experiments are designed too.
 - **Taste as feedback: half works.** Tested: `stim bitter 100` drives punishment dopamine (PPL1: 103 spikes in 1 s), so bitter is a natural "ouch". `stim sugar/water` drives *no* reward dopamine (PAM: 0, even at 200 Hz), probably because real sugar reward comes largely from gut/nutrient sensing the model doesn't have. So reward = `stim PAM 50` directly, the way labs do it with optogenetics. Stimulating a single PAM type (e.g. `PAM08`) rewards in fewer compartments: more targeted, weaker effect.
 
 ---
 
-## 8. All flags
+## 9. All flags
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -332,13 +358,14 @@ What to expect:
 | `-window` | 50 | Watch reporting window, ms |
 | `-top` | 20 | Show N most active neurons at the end (0 = none) |
 | `-min-syn` | 5 | Ignore connections weaker than this |
+| `-j` | one per CPU core | Worker threads (see Speed below) |
 | learning flags | | see section 6 |
 
 **Output:** spikes go to stdout as `<time_ms> <root_id> <label>`, one per line. Everything else (status, `list`, top neurons) goes to stderr with a `#` prefix, except `count` and the `W` watch lines, which go to stdout so you can pipe them.
 
 ---
 
-## 9. Bolt-ons (it's just Unix pipes)
+## 10. Bolt-ons (it's just Unix pipes)
 
 - **Media art:** `./flybrain -live | websocat -s 8080` → every spike is an event in a browser / p5.js sketch.
 - **Plotter art:** join spikes with *Marked Neuron Coordinates* from Codex (3D position per neuron) to draw the fly's thoughts at their true anatomical positions.
@@ -348,7 +375,7 @@ What to expect:
 
 ---
 
-## 10. What this is not
+## 11. What this is not
 
 - **Not a fly upload.** Neurons are single points with fixed rules. No dendrites, no gap junctions, no hormones/neuromodulators except the learning dopamine, no body.
 - **Signs are predictions.** The excitatory/inhibitory label comes from machine-learning predictions of neurotransmitter, and some are wrong.
