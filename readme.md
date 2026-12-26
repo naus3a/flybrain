@@ -316,13 +316,7 @@ What to expect:
 
 ---
 
-## 8. A world for the fly
-
-[flyworld](../flyworld) is a separate repo: a 2D arena with a live browser editor that runs flybrain as a child process, turns the fly's position into senses and its descending neurons into walking. It only uses flybrain's text interface (`stim`, `watch`, `W` lines), so anything that speaks that interface can be a world or a body.
-
----
-
-## 9. All flags
+## 8. All flags
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -344,7 +338,7 @@ What to expect:
 
 ---
 
-## 10. Bolt-ons (it's just Unix pipes)
+## 9. Bolt-ons (it's just Unix pipes)
 
 - **Media art:** `./flybrain -live | websocat -s 8080` → every spike is an event in a browser / p5.js sketch.
 - **Plotter art:** join spikes with *Marked Neuron Coordinates* from Codex (3D position per neuron) to draw the fly's thoughts at their true anatomical positions.
@@ -354,7 +348,7 @@ What to expect:
 
 ---
 
-## 11. What this is not
+## 10. What this is not
 
 - **Not a fly upload.** Neurons are single points with fixed rules. No dendrites, no gap junctions, no hormones/neuromodulators except the learning dopamine, no body.
 - **Signs are predictions.** The excitatory/inhibitory label comes from machine-learning predictions of neurotransmitter, and some are wrong.
