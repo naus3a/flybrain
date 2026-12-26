@@ -87,7 +87,7 @@ Type commands while it runs. Ctrl-C quits (and saves memories if `-memory` is se
 
 ## 4. Commands (the action verbs)
 
-Every command except `wait`, `reset`, `mem`, `save`, `load` takes a **regex** that selects neurons (see section 5). Usable in live mode and in scripts.
+Every command except `wait`, `reset`, `mem`, `save`, `load`, `watch`, `unwatch` takes a **regex** that selects neurons (see section 5). Usable in live mode and in scripts.
 
 | Command | What it does | Neuroscience meaning |
 |---|---|---|
@@ -98,6 +98,8 @@ Every command except `wait`, `reset`, `mem`, `save`, `load` takes a **regex** th
 | `count <regex>` | Print total spikes of matching neurons since last `reset` (stdout) | Your measurement |
 | `reset` | Zero all spike counters | Start a new measurement window |
 | `list <regex>` | Print matching neurons with labels (stderr, can be long) | Look things up |
+| `watch <name> <regex>` | Every window (`-window`, default 50 ms) print `W <t_ms> <name> <spikes>` to stdout | Continuous readout, e.g. for driving a body |
+| `unwatch <name>` | Stop watching that group. `watch` alone lists groups | |
 | `wait <ms>` | Advance time (script mode only) | |
 | `mem` | Show the 10 output neurons whose input changed most by learning | What the fly has learned |
 | `save <file>` / `load <file>` | Write / read learned memories | Backup / restore a mind |
@@ -141,7 +143,9 @@ There's no need to memorise anything. Discover:
 
 or grep the raw files: `gzcat names.csv.gz | grep -i mbon | head`.
 
-Regex tips: `(?i)` makes it case-insensitive, `.*` means "anything", `left`/`right` restricts to one side: `stim sugar/water.*left 100`.
+Regex tips: `(?i)` makes it case-insensitive, `.*` means "anything", `|` means "or".
+
+**`&` means "and"**: `DNa02&left` selects neurons whose label matches `DNa02` *and* `left`, in any order. Use it for sides: in labels the side comes *before* the cell type, so `DNa02.*left` matches nothing, while `DNa02&left` works.
 
 ### Label cheat-sheet
 
@@ -213,7 +217,7 @@ Seen in this dataset, verified by actually matching neurons:
 | `\bHS[ENS]\b` | 6 | Horizontal-motion cells: "the world rotates left/right" (types HSE, HSS, HSN) |
 | `\bVS[0-9m]` | ~20 | Vertical-motion cells (VS1–VS8, VSm) |
 
-Labels include `left`/`right`, so `stim \bR7.*left 100` = "light on the left eye".
+Labels include `left`/`right`, so `stim \bR7&left 100` = "light on the left eye".
 
 **Smell, hearing, touch, temperature** (for alternative sensors)
 
@@ -280,19 +284,45 @@ Typical protocol: probe a smell → pair it with `stim PPL1 50` → wait a few s
 
 The setup this is built for:
 
-1. **Senses in:** a sensor value becomes a stimulation rate on a group of sensory neurons. Left light sensor → `stim ocellar.*left <hz>`, right → `stim ocellar.*right <hz>` (or `\bR7.*left` for the compound eye). An approaching object → `stim LPLC2 <hz>`.
+1. **Senses in:** a sensor value becomes a stimulation rate on a group of sensory neurons. Left light sensor → `stim ocellar&left <hz>`, right → `stim ocellar&right <hz>` (or `\bR7&left` for the compound eye). An approaching object → `stim LPLC2 <hz>`.
 2. **Movement out:** every few tens of ms, `count` the descending neurons, then `reset`. Left vs right `DNa02` → steering. `MDN` → backward, left vs right `neck_motor_neuron` → where the head turns. `DNp01` → jump (or "flee").
 3. **Feedback:** reward or punish with dopamine directly (`stim PAM 50` / `stim PPL1 50`), or more naturally through taste (`stim sugar/water`, `stim bitter`) and let the fly's own wiring decide what that means.
+
+### A body in one pipe
+
+`watch` turns the brain into a motor-signal stream. This turns it into wheel speeds for a two-wheeled body (car, Sphero, p5.js sprite):
+
+    ./flybrain -live -q -window 50 \
+      -watch turnL='DNa02&left' -watch turnR='DNa02&right' \
+      -watch back=MDN -watch flee=DNp01 \
+      -watch eat='ingestion_motor|proboscis_motor' |
+    awk '$1=="W" { c[$3]=$4 }
+         $3=="eat" {                       # last group of the window: decide
+           v = 1                            # default: walk forward
+           if (c["eat"]  > 0) v = 0         # feeding: stop
+           if (c["back"] > 0) v = -1        # moonwalk
+           if (c["flee"] > 0) v = 3         # escape burst
+           t = 0.3 * (c["turnL"] - c["turnR"])
+           print v - t, v + t; fflush()     # left wheel, right wheel
+         }'
+
+Groups are reported in the order they were added, so the last one marks the end of a window. Turning sign (does left DNa02 mean turn left?) still needs the calibration run from the HS experiment: flip `t` if it's backwards.
 
 What to expect:
 
 - **Senses → movement is hard-wired** and works from the start. These are reflexes: looming → escape, motion → steering. That's the part to test first.
 - **Learning only happens in the mushroom body** (section 6). It changes how strongly a *context* (the Kenyon cell pattern) drives the MBONs, which then nudge behaviour. Most Kenyon cells encode smell; only a minority get visual input. So visual learning will be subtle, and smell (`stim ORN_DA1 100` and friends) is the cleaner learnable cue. Vision for steering, smell as the thing to learn about: that's how real fly experiments are designed too.
-- **Taste as feedback is an open question in this model.** In real flies sugar activates reward dopamine (PAM) and bitter activates punishment dopamine (PPL1). Whether the model reproduces that is worth testing: `stim sugar/water 100`, then `count PAM`.
+- **Taste as feedback: half works.** Tested: `stim bitter 100` drives punishment dopamine (PPL1: 103 spikes in 1 s), so bitter is a natural "ouch". `stim sugar/water` drives *no* reward dopamine (PAM: 0, even at 200 Hz), probably because real sugar reward comes largely from gut/nutrient sensing the model doesn't have. So reward = `stim PAM 50` directly, the way labs do it with optogenetics. Stimulating a single PAM type (e.g. `PAM08`) rewards in fewer compartments: more targeted, weaker effect.
 
 ---
 
-## 8. All flags
+## 8. A world for the fly
+
+[flyworld](../flyworld) is a separate repo: a 2D arena with a live browser editor that runs flybrain as a child process, turns the fly's position into senses and its descending neurons into walking. It only uses flybrain's text interface (`stim`, `watch`, `W` lines), so anything that speaks that interface can be a world or a body.
+
+---
+
+## 9. All flags
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -304,15 +334,17 @@ What to expect:
 | `-script file` | | Run commands from file (`-` = stdin) |
 | `-live` | off | Real-time mode, commands from stdin |
 | `-q` | off | Don't print spikes |
+| `-watch name=regex` | | Watch a group from the start; repeatable |
+| `-window` | 50 | Watch reporting window, ms |
 | `-top` | 20 | Show N most active neurons at the end (0 = none) |
 | `-min-syn` | 5 | Ignore connections weaker than this |
 | learning flags | | see section 6 |
 
-**Output:** spikes go to stdout as `<time_ms> <root_id> <label>`, one per line. Everything else (status, `list`, top neurons) goes to stderr with a `#` prefix, except `count`, which goes to stdout so you can pipe it.
+**Output:** spikes go to stdout as `<time_ms> <root_id> <label>`, one per line. Everything else (status, `list`, top neurons) goes to stderr with a `#` prefix, except `count` and the `W` watch lines, which go to stdout so you can pipe them.
 
 ---
 
-## 9. Bolt-ons (it's just Unix pipes)
+## 10. Bolt-ons (it's just Unix pipes)
 
 - **Media art:** `./flybrain -live | websocat -s 8080` → every spike is an event in a browser / p5.js sketch.
 - **Plotter art:** join spikes with *Marked Neuron Coordinates* from Codex (3D position per neuron) to draw the fly's thoughts at their true anatomical positions.
@@ -322,7 +354,7 @@ What to expect:
 
 ---
 
-## 10. What this is not
+## 11. What this is not
 
 - **Not a fly upload.** Neurons are single points with fixed rules. No dendrites, no gap junctions, no hormones/neuromodulators except the learning dopamine, no body.
 - **Signs are predictions.** The excitatory/inhibitory label comes from machine-learning predictions of neurotransmitter, and some are wrong.

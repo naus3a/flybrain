@@ -57,6 +57,9 @@ type Brain struct {
 	count     []int32
 	lastSpike []int32
 	learn     *Plastic
+	watches   []*watch
+	window    int32 // report watches every this many steps
+	onWindow  func()
 
 	active   []int32
 	isActive []bool
@@ -232,13 +235,25 @@ func (b *Brain) wake(i int32) {
 
 // match returns neurons whose root id or label matches re.
 func (b *Brain) match(expr string) ([]int32, error) {
-	re, err := regexp.Compile(expr)
-	if err != nil {
-		return nil, err
+	// "a&b" = must match regex a AND regex b (labels have side before type, so "DNa02&left")
+	var res []*regexp.Regexp
+	for _, part := range strings.Split(expr, "&") {
+		re, err := regexp.Compile(part)
+		if err != nil {
+			return nil, err
+		}
+		res = append(res, re)
 	}
 	var out []int32
 	for i, id := range b.ids {
-		if re.MatchString(strconv.FormatInt(id, 10)) || re.MatchString(b.label[i]) {
+		ok := true
+		for _, re := range res {
+			if !re.MatchString(strconv.FormatInt(id, 10)) && !re.MatchString(b.label[i]) {
+				ok = false
+				break
+			}
+		}
+		if ok {
 			out = append(out, int32(i))
 		}
 	}
@@ -309,6 +324,9 @@ func (b *Brain) Step(emit func(i int32)) {
 	}
 	b.active = keep
 	b.step++
+	if b.onWindow != nil && b.window > 0 && b.step%b.window == 0 && len(b.watches) > 0 {
+		b.onWindow()
+	}
 }
 
 func abs(x float32) float32 {
@@ -324,8 +342,14 @@ func (b *Brain) command(line string) {
 		return
 	}
 	switch f[0] { // commands that don't take a neuron regex
+	case "watch", "unwatch":
+		b.watchCmd(f)
+		return
 	case "reset":
 		clear(b.count)
+		for _, w := range b.watches {
+			w.prev = 0
+		}
 		return
 	case "mem", "save", "load":
 		if b.learn == nil {
@@ -422,6 +446,9 @@ func main() {
 	lr := flag.Float64("lr", 0.03, "depression per DAN spike paired with recent KC activity")
 	rec := flag.Float64("rec", 0.005, "recovery toward naive weight per unpaired DAN spike")
 	tauE := flag.Float64("tau-e", 300, "KC eligibility trace time constant, ms")
+	var watches multi
+	flag.Var(&watches, "watch", "name=regex, report this group's spike count every -window ms (repeatable)")
+	window := flag.Float64("window", 50, "watch reporting window, ms")
 	memFile := flag.String("memory", "", "load memories from this file at start (if present), save on exit")
 	flag.Parse()
 
@@ -496,6 +523,13 @@ func main() {
 		}
 		out.WriteByte('\n')
 	}
+	b.window = int32(*window / dt)
+	b.onWindow = func() { b.report(out) }
+	for _, w := range watches {
+		if k := strings.Index(w, "="); k > 0 {
+			b.command("watch " + w[:k] + " " + w[k+1:])
+		}
+	}
 
 	if *live {
 		cmds := make(chan string)
@@ -507,16 +541,20 @@ func main() {
 		}()
 		start := time.Now()
 		for {
-			select {
-			case c := <-cmds:
-				b.command(c)
-			case <-sig: // Ctrl-C: keep the memories
-				if b.learn != nil && *memFile != "" {
-					b.command("save " + *memFile)
+		drain: // apply every pending command before the next 10 ms
+			for {
+				select {
+				case c := <-cmds:
+					b.command(c)
+				case <-sig: // Ctrl-C: keep the memories
+					if b.learn != nil && *memFile != "" {
+						b.command("save " + *memFile)
+					}
+					out.Flush()
+					os.Exit(0)
+				default:
+					break drain
 				}
-				out.Flush()
-				os.Exit(0)
-			default:
 			}
 			for n := 0; n < 100; n++ { // 10 ms of brain time
 				b.Step(emit)
