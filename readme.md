@@ -113,6 +113,8 @@ The Poisson draws differ between `-j` settings because each worker has its own r
 
 ## 5. Commands (the action verbs)
 
+`upstream` and `downstream` read the wiring only — no simulation runs, so they work before you stimulate anything. Weights are summed and signed: a negative total means that partner inhibits the group.
+
 Every command except `wait`, `reset`, `mem`, `save`, `load`, `watch`, `unwatch` takes a **regex** that selects neurons (see section 6). Usable in live mode and in scripts.
 
 | Command | What it does | Neuroscience meaning |
@@ -124,6 +126,8 @@ Every command except `wait`, `reset`, `mem`, `save`, `load`, `watch`, `unwatch` 
 | `count <regex>` | Print total spikes of matching neurons since last `reset` (stdout) | Your measurement |
 | `reset` | Zero all spike counters | Start a new measurement window |
 | `list <regex>` | Print matching neurons with labels (stderr, can be long) | Look things up |
+| `upstream <regex>` | The 25 strongest direct inputs to that group, with sign | Why doesn't X ever fire? |
+| `downstream <regex>` | The 25 strongest direct targets of that group | What does X actually reach? |
 | `watch <name> <regex>` | Every window (`-window`, default 50 ms) print `W <t_ms> <name> <spikes>` to stdout | Continuous readout, e.g. for driving a body |
 | `unwatch <name>` | Stop watching that group. `watch` alone lists groups | |
 | `wait <ms>` | Advance time (script mode only) | |

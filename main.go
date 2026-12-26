@@ -301,6 +301,11 @@ func (b *Brain) command(line string) {
 		return
 	}
 	switch f[0] { // commands that don't take a neuron regex
+	case "upstream", "downstream":
+		if len(f) > 1 {
+			b.trace(f[0] == "upstream", strings.Join(f[1:], " "), 25)
+		}
+		return
 	case "watch", "unwatch":
 		b.watchCmd(f)
 		return
