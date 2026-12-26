@@ -22,9 +22,11 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -61,11 +63,19 @@ type Brain struct {
 	window    int32 // report watches every this many steps
 	onWindow  func()
 
-	active   []int32
 	isActive []bool
 	ring     [][]int32 // spikes in flight, indexed by step % len(ring)
 	step     int32
-	rng      *rand.Rand
+
+	// parallel stepping, see par.go
+	J       int
+	chunk   int32
+	sub     []int32
+	wactive [][]int32
+	wspike  [][]int32
+	wrng    []*rand.Rand
+	sig     []chan int
+	wg      sync.WaitGroup
 }
 
 func open(path string) (io.ReadCloser, error) {
@@ -124,7 +134,7 @@ func readCSV(path string, fn func(col func(string) string) error) error {
 	}
 }
 
-func load(connPath string, labelPaths []string, minSyn int) (*Brain, error) {
+func load(connPath string, labelPaths []string, minSyn, jobs int) (*Brain, error) {
 	b := &Brain{idx: map[int64]int32{}}
 	id := func(s string) int32 {
 		n, _ := strconv.ParseInt(s, 10, 64)
@@ -222,15 +232,8 @@ func load(connPath string, labelPaths []string, minSyn int) (*Brain, error) {
 	}
 	b.isActive = make([]bool, N)
 	b.ring = make([][]int32, int(tDly/dt)+0)
-	b.rng = rand.New(rand.NewSource(time.Now().UnixNano()))
+	b.partition(jobs)
 	return b, nil
-}
-
-func (b *Brain) wake(i int32) {
-	if !b.isActive[i] {
-		b.isActive[i] = true
-		b.active = append(b.active, i)
-	}
 }
 
 // match returns neurons whose root id or label matches re.
@@ -268,66 +271,6 @@ var (
 	decG = float32(math.Exp(-dt / tSyn))
 	gToV = float32(tSyn / (tSyn - tMbr) * (math.Exp(-dt/tSyn) - math.Exp(-dt/tMbr)))
 )
-
-// Step advances 0.1 ms; emit is called for each spike.
-// Follows Shiu et al. / Brian2: inputs arriving while refractory are lost,
-// reset clears v and g, poisson events add straight to v and ignore refractoriness.
-func (b *Brain) Step(emit func(i int32)) {
-	slot := int(b.step) % len(b.ring)
-	for _, p := range b.ring[slot] { // deliver spikes fired tDly ago
-		for k := b.rowPtr[p]; k < b.rowPtr[p+1]; k++ {
-			q := b.col[k]
-			if b.step < b.refUntil[q] {
-				continue
-			}
-			b.g[q] += b.w[k]
-			b.wake(q)
-		}
-	}
-	b.ring[slot] = b.ring[slot][:0]
-
-	keep := b.active[:0]
-	refSteps := int32(tRef / dt)
-	for _, i := range b.active {
-		if b.dead[i] {
-			b.v[i], b.g[i], b.isActive[i] = vRest, 0, false
-			continue
-		}
-		refractory := b.step < b.refUntil[i]
-		if !refractory {
-			u := b.v[i] - vRest
-			b.v[i] = vRest + u*decV + b.g[i]*gToV
-			b.g[i] *= decG
-		}
-		stim := b.rate[i] > 0
-		if stim && b.rng.Float32() < b.rate[i]*dt/1000 {
-			b.v[i] += wSyn * fPoi
-		}
-		if b.v[i] >= vTh && (!refractory || stim) {
-			b.v[i], b.g[i] = vReset, 0
-			b.refUntil[i] = b.step + refSteps
-			b.ring[slot] = append(b.ring[slot], i)
-			b.count[i]++
-			b.lastSpike[i] = b.step
-			if b.learn != nil && b.learn.isDAN[i] {
-				b.learn.dopamine(b, i)
-			}
-			emit(i)
-		}
-		quiet := !stim && b.step >= b.refUntil[i] &&
-			abs(b.g[i]) < 1e-3 && abs(b.v[i]-vRest) < 1e-3
-		if quiet {
-			b.v[i], b.g[i], b.isActive[i] = vRest, 0, false
-		} else {
-			keep = append(keep, i)
-		}
-	}
-	b.active = keep
-	b.step++
-	if b.onWindow != nil && b.window > 0 && b.step%b.window == 0 && len(b.watches) > 0 {
-		b.onWindow()
-	}
-}
 
 func abs(x float32) float32 {
 	if x < 0 {
@@ -435,6 +378,7 @@ func main() {
 	flag.Var(&kills, "kill", "regex, silence matching neurons (repeatable)")
 	ms := flag.Float64("t", 1000, "sim duration in ms (batch mode)")
 	minSyn := flag.Int("min-syn", 5, "drop connections weaker than this")
+	jobs := flag.Int("j", 0, "worker threads (0 = one per CPU core). Spike delivery and neuron updates are split across them")
 	live := flag.Bool("live", false, "run forever in real time, read commands from stdin")
 	quiet := flag.Bool("q", false, "don't print spikes to stdout")
 	top := flag.Int("top", 20, "print N most active neurons at the end")
@@ -476,12 +420,15 @@ func main() {
 		}
 	}
 
-	b, err := load(*conn, labels, *minSyn)
+	if *jobs <= 0 {
+		*jobs = runtime.NumCPU()
+	}
+	b, err := load(*conn, labels, *minSyn, *jobs)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	fmt.Fprintf(os.Stderr, "# %d neurons, %d edges, loaded in %v\n", len(b.ids), len(b.col), time.Since(t0).Round(time.Millisecond))
+	fmt.Fprintf(os.Stderr, "# %d neurons, %d edges, %d threads, loaded in %v\n", len(b.ids), len(b.col), b.J, time.Since(t0).Round(time.Millisecond))
 
 	if *learn {
 		if err := b.setupLearning(*kcRe, *mbonRe, *danRe, *lr, *rec, *tauE); err != nil {
