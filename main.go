@@ -301,6 +301,13 @@ func (b *Brain) command(line string) {
 		return
 	}
 	switch f[0] { // commands that don't take a neuron regex
+	case "path": // path <from> -> <to>
+		if parts := strings.SplitN(strings.Join(f[1:], " "), "->", 2); len(parts) == 2 {
+			b.path(strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1]), 5, 8)
+		} else {
+			fmt.Fprintln(os.Stderr, "# usage: path <from regex> -> <to regex>")
+		}
+		return
 	case "upstream", "downstream":
 		if len(f) > 1 {
 			b.trace(f[0] == "upstream", strings.Join(f[1:], " "), 25)
